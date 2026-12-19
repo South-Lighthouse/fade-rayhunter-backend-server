@@ -100,6 +100,42 @@
     {% endif %}
   </div>
 
+  <div class="card">
+    <p class="card-title">
+      Data analysis
+      <a href="{{ analytics.trigger_url }}" class="report-link" style="float: right;">Run new analysis</a>
+    </p>
+    {% if analytics.runs %}
+    <table class="report-table">
+      <thead>
+        <tr>
+          <th>Module</th>
+          <th>Status</th>
+          <th>Sensors</th>
+          <th>Coverage %</th>
+          <th>Reconciliation %</th>
+          <th>Started</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for run in analytics.runs %}
+        <tr>
+          <td>{{ run.module_name }}</td>
+          <td>{{ run.get_status_display }}</td>
+          <td>{{ run.sensor_ids|length }}</td>
+          <td>{% if run.summary %}{{ run.summary.capture_coverage_pct }}{% else %}—{% endif %}</td>
+          <td>{% if run.summary %}{{ run.summary.packet_reconciliation_pct }}{% else %}—{% endif %}</td>
+          <td>{{ run.started_at|default:"—" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="report-link"><a href="{{ analytics.changelist_url }}">View all analysis runs →</a></p>
+    {% else %}
+    <p class="chart-empty">No analysis runs yet.</p>
+    {% endif %}
+  </div>
+
   <form method="get" style="margin-bottom: 24px; display: flex; gap: 10px; align-items: flex-end;">
     <div>
       <label for="id_stale_hours" style="display:block; font-size:0.75rem; color:#888;">Alert if silent for more than (hours)</label>

@@ -1,0 +1,16 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+<div style="max-width: 600px;">
+  <p>
+    Queues the selected module as a background task. Results appear in the
+    <a href="{% url 'admin:analytics_analysisrun_changelist' %}">analysis run list</a>
+    once finished -- this page does not wait for it to complete.
+  </p>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <input type="submit" value="Queue run" class="default" />
+  </form>
+</div>
+{% endblock %}

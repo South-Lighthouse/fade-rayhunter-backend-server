@@ -11,6 +11,7 @@ from django.shortcuts import get_object_or_404, render
 from django.urls import path, reverse
 from django.utils.html import format_html
 
+from analytics.dashboard import analytics_context
 from dashboard.alerts import alert_points_for, alerts_for
 from dashboard.coverage import coverage_points_for
 from dashboard.disk_usage import archive_context
@@ -225,6 +226,7 @@ class SensorAdmin(admin.ModelAdmin):
             "stale_hours": stale_hours,
             "disk": archive_context(),
             "radio": radio_stats_context(),
+            "analytics": analytics_context(),
         }
         return render(request, "dashboard/sensor_dashboard.html", context)
 

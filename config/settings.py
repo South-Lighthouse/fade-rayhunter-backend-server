@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     "dashboard",
     "captures",
     "radio",
+    "analytics",
 ]
 
 MIDDLEWARE = [
@@ -77,6 +78,14 @@ DATABASES = {
         "OPTIONS": {"charset": "utf8mb4"},
     }
 }
+
+# Dedicated, SELECT-only MySQL account for the analytics app's SQLAlchemy
+# engine (analytics/db.py) -- deliberately separate from the DATABASES
+# "default" connection above, which has full read/write privileges. See
+# docs/analyst_db_access.md for the equivalent human-facing account this
+# mirrors.
+ANALYTICS_DB_USER = config("ANALYTICS_DB_USER", default="fade_analytics")
+ANALYTICS_DB_PASSWORD = config("ANALYTICS_DB_PASSWORD", default="")
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
