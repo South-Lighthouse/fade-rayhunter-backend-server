@@ -5,57 +5,70 @@ completeness/integrity) directly on the server, triggered from the Django
 admin and queued as a Celery task -- no SSH tunnel, no Colab, results stored
 in the database and shown on the sensor dashboard.
 
-## 1. Create the dedicated read-only MySQL account (once)
+## 1. Set two passwords in `.env` (once)
 
-Analysis modules run through their own SQLAlchemy engine
-(`analytics/db.py`), using a MySQL account separate from the app's own
-`fade` user -- deliberately scoped to SELECT-only, so a bug in an analysis
-module (this one or a future one) can never write to the database or touch
-credential tables, even running server-side with no SSH tunnel involved.
+The dedicated read-only MySQL account analysis modules run through
+(`fade_analytics`, used by `analytics/db.py`'s SQLAlchemy engine) is
+**auto-provisioned** -- no manual SQL session needed. `web`'s startup
+command (`docker-compose.yml`) runs `python manage.py
+ensure_analytics_db_user` right after `migrate`, every time the container
+starts. That management command is idempotent (`CREATE USER IF NOT EXISTS`
++ re-issuing the same `GRANT`s is a safe no-op once they're already in
+place), so this isn't a one-time bootstrap step -- it genuinely self-heals
+on every `web` restart, for both a brand-new deployment and an
+already-running one.
 
-This mirrors the external analyst's own account (see
-`docs/analyst_db_access.md`) but is a **separate** account -- don't reuse
-`analyst`'s credentials for this. Keeping them separate means revoking one
-never affects the other, and MySQL's own connection logs tell you whether a
-query came from the server itself or from an external analyst.
+It's deliberately a **separate** account from the app's own `fade` user
+(full read/write) and from the external analyst's own account (see
+`docs/analyst_db_access.md`) -- scoped to SELECT-only, on exactly the
+tables AM-01 touches, so a bug in an analysis module (this one or a future
+one) can never write to the database or touch credential tables, even
+running server-side with no SSH tunnel involved.
+
+All that's needed in `.env`:
+```
+DB_ROOT_PASSWORD=<your MySQL root password>
+ANALYTICS_DB_USER=fade_analytics
+ANALYTICS_DB_PASSWORD=<pick a strong password>
+```
+`DB_ROOT_PASSWORD` is used only transiently, by that one management
+command, to issue the `CREATE USER`/`GRANT` statements -- it's the same
+value already used to set `MYSQL_ROOT_PASSWORD` on the `db` service.
+
+If a future module (AM-02+) needs another table, add it to
+`_TABLE_GRANTS`/`_SENSOR_COLUMNS` in
+`analytics/management/commands/ensure_analytics_db_user.py`, checking for
+sensitive columns first (same discipline as `docs/analyst_db_access.md`) --
+the next `web` restart picks it up automatically, nothing to run by hand.
+
+**Why this isn't done via MySQL's own first-boot init scripts**
+(`docker-entrypoint-initdb.d`): tested directly and confirmed MySQL
+rejects `GRANT SELECT` on a table that doesn't exist yet
+(`ERROR 1146: Table doesn't exist`) -- and those scripts run during the
+database's own bootstrap, before Django has ever run `migrate`, so the
+app's tables don't exist yet at that point. Running this as a Django
+management command after `migrate` sidesteps the ordering problem
+entirely, and as a bonus works identically for fresh and existing
+deployments instead of only fresh ones.
+
+**Verified** (2026-12-19, dev, via the real management command, including a
+full drop-and-recreate to simulate a fresh deployment): reads against the
+granted tables succeed; writes and reading `sensors_sensor.webdav_password`
+are both rejected with MySQL privilege errors; a real AM-01 run against the
+full dev dataset (902 sessions, 5.7M packets) completed correctly end to
+end both before and after the account was recreated from scratch.
+
+## 2. Deploy
 
 ```bash
-docker compose exec db mysql -u root -p
+git pull
+docker compose build
+docker compose up -d
+docker compose exec web python manage.py migrate analytics
 ```
-```sql
-CREATE USER 'fade_analytics'@'%' IDENTIFIED BY '<pick a strong password>';
-
-GRANT SELECT ON fade.captures_monitoringsession TO 'fade_analytics'@'%';
-GRANT SELECT ON fade.radio_radiocapture TO 'fade_analytics'@'%';
-GRANT SELECT ON fade.radio_radiopacket TO 'fade_analytics'@'%';
-GRANT SELECT (id, name, slug, is_active, notes, created_at, updated_at, sensor_type_id, country_id)
-  ON fade.sensors_sensor TO 'fade_analytics'@'%';
-
-FLUSH PRIVILEGES;
-```
-This is exactly what AM-01 touches -- nothing more. If a future module
-(AM-02+) needs another table, add it here deliberately, checking for
-sensitive columns first (same discipline as `docs/analyst_db_access.md`).
-`'%'` is fine: this account is only ever reached from `localhost` inside the
-`db` container's own network, by the `web`/`worker` containers -- it's never
-exposed externally.
-
-**Verified** (2026-12-19, dev): reads against the granted tables succeed;
-`DELETE` and reading `sensors_sensor.webdav_password` are both rejected with
-MySQL privilege errors; a real AM-01 run against the full dev dataset
-(902 sessions, 5.7M packets) completed correctly end to end.
-
-## 2. Add the credentials to `.env`
-
-```
-ANALYTICS_DB_USER=fade_analytics
-ANALYTICS_DB_PASSWORD=<the password from step 1>
-```
-Then `docker compose up -d web worker` to pick them up (no rebuild needed
-for a `.env`-only change, but this feature's *code* does need the usual
-`docker compose build && docker compose up -d` the first time it's
-deployed, since it's new Python/template files + a new dependency
-(`SQLAlchemy`) + a migration).
+(The `migrate analytics` is only needed the very first time this feature
+is deployed, to create the `AnalysisRun` table -- every subsequent restart
+picks it up automatically since it's a normal Django migration.)
 
 ## 3. Running a module
 

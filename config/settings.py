@@ -83,9 +83,12 @@ DATABASES = {
 # engine (analytics/db.py) -- deliberately separate from the DATABASES
 # "default" connection above, which has full read/write privileges. See
 # docs/analyst_db_access.md for the equivalent human-facing account this
-# mirrors.
+# mirrors. Auto-provisioned by `manage.py ensure_analytics_db_user` (run
+# from web's startup command, after migrate) using DB_ROOT_PASSWORD below --
+# not used anywhere else, only for that one setup step.
 ANALYTICS_DB_USER = config("ANALYTICS_DB_USER", default="fade_analytics")
 ANALYTICS_DB_PASSWORD = config("ANALYTICS_DB_PASSWORD", default="")
+DB_ROOT_PASSWORD = config("DB_ROOT_PASSWORD", default="")
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
