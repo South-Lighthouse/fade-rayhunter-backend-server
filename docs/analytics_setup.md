@@ -1,9 +1,26 @@
 # Server-side analysis modules (AM-01+)
 
-The `analytics` app runs data-analysis modules (starting with AM-01, dataset
-completeness/integrity) directly on the server, triggered from the Django
-admin and queued as a Celery task -- no SSH tunnel, no Colab, results stored
-in the database and shown on the sensor dashboard.
+The `analytics` app runs data-analysis modules directly on the server,
+triggered from the Django admin and queued as a Celery task -- no SSH
+tunnel, no Colab, results stored in the database and shown on the sensor
+dashboard. Modules so far:
+
+- **AM-01** (`dataset_integrity`) -- dataset completeness/ingestion
+  integrity. Scope: a sensor list.
+- **AM-02** (`alert_analysis`) -- RayHunter alert inventory and
+  classification (detection categories, diagnostics, temporal
+  eligibility). Scope: a sensor list *and* an explicit monitoring window
+  (`start`/`end`) plus a wider plausibility window
+  (`plausible_start`/`plausible_end`) for timestamp sanity-checking --
+  all four required, no defaults baked into the module itself (by its own
+  design: "No fixed country, device or calendar values in production
+  logic"). The trigger form asks for all four each time.
+
+New modules register in `analytics/admin.py`'s `MODULE_REGISTRY` (label,
+version, Celery task) and `analytics/models.py`'s `HEADLINE_METRICS`
+(which two summary fields to show in the changelist/dashboard) -- adding a
+module doesn't touch the generic `AnalysisRun` model, task-running, or
+dashboard-rendering code.
 
 ## 1. Set two passwords in `.env` (once)
 
@@ -35,8 +52,10 @@ ANALYTICS_DB_PASSWORD=<pick a strong password>
 command, to issue the `CREATE USER`/`GRANT` statements -- it's the same
 value already used to set `MYSQL_ROOT_PASSWORD` on the `db` service.
 
-If a future module (AM-02+) needs another table, add it to
-`_TABLE_GRANTS`/`_SENSOR_COLUMNS` in
+If a future module (AM-03+) needs another table, add it to `_TABLE_GRANTS`
+(whole-table) or `_COLUMN_GRANTS` (specific columns only -- used for
+`sensors_sensor` and `captures_rayhunterlogentry`, both of which have
+columns no analysis module should ever read) in
 `analytics/management/commands/ensure_analytics_db_user.py`, checking for
 sensitive columns first (same discipline as `docs/analyst_db_access.md`) --
 the next `web` restart picks it up automatically, nothing to run by hand.
@@ -58,6 +77,13 @@ are both rejected with MySQL privilege errors; a real AM-01 run against the
 full dev dataset (902 sessions, 5.7M packets) completed correctly end to
 end both before and after the account was recreated from scratch.
 
+**AM-02 verified** (2026-12-30, dev): `captures_rayhunterlogentry`'s
+`log_entry` and `latitude`/`longitude` columns confirmed rejected for
+`fade_analytics` (`SELECT command denied ... for column`) while the
+granted columns work; the vendor's own 22-test pytest suite passes
+unmodified in this environment; a real run against dev's full alert
+history (16 alert rows) matched an independent raw-SQL count exactly.
+
 ## 2. Deploy
 
 ```bash
@@ -66,9 +92,15 @@ docker compose build
 docker compose up -d
 docker compose exec web python manage.py migrate analytics
 ```
-(The `migrate analytics` is only needed the very first time this feature
-is deployed, to create the `AnalysisRun` table -- every subsequent restart
-picks it up automatically since it's a normal Django migration.)
+(`migrate analytics` is needed each time a module adds a migration --
+AM-01 added the `AnalysisRun` table, AM-02 added its `params` field --
+every subsequent restart with no new migration picks everything up
+automatically since it's a normal Django migration. **Both `web` and
+`worker` need the code** -- the dashboard/admin trigger runs in `web`, but
+the actual analysis executes in `worker`'s Celery process; `docker compose
+build`/`up -d` covers both since they share the same image, but if you
+ever update code without a full rebuild, remember `worker` needs it too,
+not just `web`.)
 
 ## 3. Running a module
 

@@ -2,7 +2,7 @@ import MySQLdb
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
-# Tables AM-01 touches -- add more here (checking for sensitive columns
+# Tables AM-01/AM-02 touch -- add more here (checking for sensitive columns
 # first, same discipline as docs/analyst_db_access.md) if a future module
 # needs another table.
 _TABLE_GRANTS = [
@@ -10,7 +10,18 @@ _TABLE_GRANTS = [
     "radio_radiocapture",
     "radio_radiopacket",
 ]
-_SENSOR_COLUMNS = "id, name, slug, is_active, notes, created_at, updated_at, sensor_type_id, country_id"
+
+# Tables where only specific (non-sensitive) columns are granted.
+_COLUMN_GRANTS = {
+    "sensors_sensor": "id, name, slug, is_active, notes, created_at, updated_at, sensor_type_id, country_id",
+    # AM-02 deliberately excludes log_entry (raw message text) and
+    # latitude/longitude (coordinates) -- see docs/analytics_setup.md and
+    # the AM-02 module's own README ("No log_entry, coordinates,
+    # RadioPacket or writes").
+    "captures_rayhunterlogentry": (
+        "id, sensor_id, session_id, is_alert, severity, qmdl_timestamp, gps_timestamp, raw_payload"
+    ),
+}
 
 
 class Command(BaseCommand):
@@ -61,10 +72,10 @@ class Command(BaseCommand):
                 cursor.execute(
                     f"GRANT SELECT ON `{db_name}`.`{table}` TO 'fade_analytics'@'%'"
                 )
-            cursor.execute(
-                f"GRANT SELECT ({_SENSOR_COLUMNS}) ON `{db_name}`.`sensors_sensor` "
-                "TO 'fade_analytics'@'%'"
-            )
+            for table, columns in _COLUMN_GRANTS.items():
+                cursor.execute(
+                    f"GRANT SELECT ({columns}) ON `{db_name}`.`{table}` TO 'fade_analytics'@'%'"
+                )
             cursor.execute("FLUSH PRIVILEGES")
             conn.commit()
         finally:

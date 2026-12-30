@@ -7,12 +7,31 @@ from django.utils.html import format_html
 from sensors.models import Sensor
 
 from .models import AnalysisRun
+from .modules.alert_analysis import VERSION as ALERT_ANALYSIS_VERSION
 from .modules.dataset_integrity import VERSION as DATASET_INTEGRITY_VERSION
-from .tasks import run_dataset_integrity
+from .tasks import run_alert_analysis, run_dataset_integrity
 
-MODULE_CHOICES = [
-    ("dataset_integrity", "AM-01 — Dataset completeness & ingestion integrity"),
-]
+# One place to add a new module: label for the trigger form, its version
+# (stored on the AnalysisRun for provenance), and the Celery task that runs
+# it. See analytics/models.py's HEADLINE_METRICS for the matching
+# dashboard/changelist display entry a new module should also get.
+MODULE_REGISTRY = {
+    "dataset_integrity": {
+        "label": "AM-01 — Dataset completeness & ingestion integrity",
+        "version": DATASET_INTEGRITY_VERSION,
+        "task": run_dataset_integrity,
+    },
+    "alert_analysis": {
+        "label": "AM-02 — RayHunter alert inventory & classification",
+        "version": ALERT_ANALYSIS_VERSION,
+        "task": run_alert_analysis,
+    },
+}
+MODULE_CHOICES = [(key, cfg["label"]) for key, cfg in MODULE_REGISTRY.items()]
+
+# Modules needing the extra date-window fields below (AM-02's explicit
+# monitoring/plausibility window -- see docs/analytics_setup.md).
+MODULES_WITH_DATE_WINDOW = {"alert_analysis"}
 
 
 class TriggerRunForm(forms.Form):
@@ -24,11 +43,39 @@ class TriggerRunForm(forms.Form):
         widget=forms.SelectMultiple(attrs={"size": 12}),
         help_text="Ignored if \u201cAll active sensors\u201d is checked.",
     )
+    start = forms.DateField(
+        required=False, help_text="Monitoring window start (AM-02 only). Half-open: included."
+    )
+    end = forms.DateField(
+        required=False, help_text="Monitoring window end (AM-02 only). Half-open: excluded."
+    )
+    plausible_start = forms.DateField(
+        required=False,
+        label="Plausible start",
+        help_text="Earliest timestamp treated as plausible (AM-02 only) -- wider than start/end.",
+    )
+    plausible_end = forms.DateField(
+        required=False,
+        label="Plausible end",
+        help_text="Latest timestamp treated as plausible (AM-02 only) -- wider than start/end.",
+    )
 
     def clean(self):
         cleaned = super().clean()
         if not cleaned.get("all_active_sensors") and not cleaned.get("sensors"):
             raise forms.ValidationError("Select at least one sensor, or check \u201cAll active sensors\u201d.")
+
+        if cleaned.get("module_name") in MODULES_WITH_DATE_WINDOW:
+            bounds = ["plausible_start", "start", "end", "plausible_end"]
+            if any(cleaned.get(b) is None for b in bounds):
+                raise forms.ValidationError(
+                    "Start, end, plausible start and plausible end are all required for this module."
+                )
+            p, a, b, q = (cleaned[b] for b in bounds)
+            if not p <= a < b <= q:
+                raise forms.ValidationError(
+                    "Require plausible_start \u2264 start < end \u2264 plausible_end."
+                )
         return cleaned
 
 
@@ -39,8 +86,7 @@ class AnalysisRunAdmin(admin.ModelAdmin):
         "module_name",
         "status",
         "sensor_count",
-        "coverage_pct",
-        "reconciliation_pct",
+        "headline_metrics_display",
         "created_at",
         "finished_at",
         "triggered_by",
@@ -51,6 +97,7 @@ class AnalysisRunAdmin(admin.ModelAdmin):
         "module_version",
         "status",
         "sensor_ids",
+        "params",
         "triggered_by",
         "result",
         "error_message",
@@ -68,15 +115,12 @@ class AnalysisRunAdmin(admin.ModelAdmin):
     def sensor_count(self, obj):
         return len(obj.sensor_ids or [])
 
-    @admin.display(description="Coverage %")
-    def coverage_pct(self, obj):
-        summary = obj.summary
-        return summary.get("capture_coverage_pct") if summary else None
-
-    @admin.display(description="Reconciliation %")
-    def reconciliation_pct(self, obj):
-        summary = obj.summary
-        return summary.get("packet_reconciliation_pct") if summary else None
+    @admin.display(description="Headline metrics")
+    def headline_metrics_display(self, obj):
+        metrics = obj.headline_metrics
+        if not metrics:
+            return "—"
+        return format_html(", ".join(f"{label}: {value}" for label, value in metrics))
 
     def get_urls(self):
         urls = super().get_urls()
@@ -94,18 +138,32 @@ class AnalysisRunAdmin(admin.ModelAdmin):
             form = TriggerRunForm(request.POST)
             if form.is_valid():
                 if form.cleaned_data["all_active_sensors"]:
-                    sensor_ids = list(Sensor.objects.filter(is_active=True).values_list("id", flat=True))
+                    sensors = list(Sensor.objects.filter(is_active=True).select_related("country"))
                 else:
-                    sensor_ids = [s.pk for s in form.cleaned_data["sensors"]]
+                    sensors = list(form.cleaned_data["sensors"].select_related("country"))
+                sensor_ids = [s.pk for s in sensors]
 
                 module_name = form.cleaned_data["module_name"]
+                params = {}
+                if module_name in MODULES_WITH_DATE_WINDOW:
+                    params = {
+                        "start": form.cleaned_data["start"].isoformat(),
+                        "end": form.cleaned_data["end"].isoformat(),
+                        "plausible_start": form.cleaned_data["plausible_start"].isoformat(),
+                        "plausible_end": form.cleaned_data["plausible_end"].isoformat(),
+                        "sensor_countries": {
+                            s.pk: s.country.name if s.country else "Unassigned" for s in sensors
+                        },
+                    }
+
                 run = AnalysisRun.objects.create(
                     module_name=module_name,
-                    module_version=DATASET_INTEGRITY_VERSION,
+                    module_version=MODULE_REGISTRY[module_name]["version"],
                     sensor_ids=sensor_ids,
+                    params=params,
                     triggered_by=request.user,
                 )
-                run_dataset_integrity.delay(run.pk)
+                MODULE_REGISTRY[module_name]["task"].delay(run.pk)
                 messages.success(request, f"Analysis run #{run.pk} queued for {len(sensor_ids)} sensor(s).")
                 return redirect(reverse("admin:analytics_analysisrun_changelist"))
         else:

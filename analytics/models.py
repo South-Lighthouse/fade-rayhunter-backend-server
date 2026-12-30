@@ -1,6 +1,20 @@
 from django.conf import settings
 from django.db import models
 
+# Two headline summary fields to show per module, for the admin changelist
+# and dashboard card -- keeps those generic across modules with different
+# summary shapes instead of hardcoding AM-01-specific column names.
+HEADLINE_METRICS = {
+    "dataset_integrity": [
+        ("Coverage %", "capture_coverage_pct"),
+        ("Reconciliation %", "packet_reconciliation_pct"),
+    ],
+    "alert_analysis": [
+        ("Alert entries", "alert_entries"),
+        ("Detection events", "detection_events"),
+    ],
+}
+
 
 class AnalysisRun(models.Model):
     STATUS_PENDING = "pending"
@@ -18,6 +32,10 @@ class AnalysisRun(models.Model):
     module_version = models.CharField(max_length=20, blank=True)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_PENDING, db_index=True)
     sensor_ids = models.JSONField(default=list)
+    # Module-specific extra arguments (e.g. AM-02's date window and
+    # sensor-country labels) -- kept generic rather than adding columns
+    # per module.
+    params = models.JSONField(default=dict, blank=True)
     triggered_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL
     )
@@ -37,3 +55,13 @@ class AnalysisRun(models.Model):
     @property
     def summary(self):
         return (self.result or {}).get("summary")
+
+    @property
+    def headline_metrics(self):
+        summary = self.summary
+        if not summary:
+            return []
+        return [
+            (label, summary.get(key))
+            for label, key in HEADLINE_METRICS.get(self.module_name, [])
+        ]

@@ -112,8 +112,7 @@
           <th>Module</th>
           <th>Status</th>
           <th>Sensors</th>
-          <th>Coverage %</th>
-          <th>Reconciliation %</th>
+          <th>Headline metrics</th>
           <th>Started</th>
         </tr>
       </thead>
@@ -123,8 +122,11 @@
           <td>{{ run.module_name }}</td>
           <td>{{ run.get_status_display }}</td>
           <td>{{ run.sensor_ids|length }}</td>
-          <td>{% if run.summary %}{{ run.summary.capture_coverage_pct }}{% else %}—{% endif %}</td>
-          <td>{% if run.summary %}{{ run.summary.packet_reconciliation_pct }}{% else %}—{% endif %}</td>
+          <td>
+            {% if run.headline_metrics %}
+              {% for label, value in run.headline_metrics %}{{ label }}: {{ value }}{% if not forloop.last %}, {% endif %}{% endfor %}
+            {% else %}—{% endif %}
+          </td>
           <td>{{ run.started_at|default:"—" }}</td>
         </tr>
         {% endfor %}
