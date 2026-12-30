@@ -14,7 +14,7 @@ from .modules.alert_analysis import VERSION as ALERT_ANALYSIS_VERSION
 from .modules.am04 import __version__ as NAS_SECURITY_VERSION
 from .modules.dataset_integrity import VERSION as DATASET_INTEGRITY_VERSION
 from .modules.rrc_security_analysis import VERSION as RRC_SECURITY_VERSION
-from .presentation import am01_country_overview_html
+from .presentation import am01_country_overview_html, am02_country_overview_html
 from .tasks import (
     run_alert_analysis,
     run_dataset_integrity,
@@ -191,15 +191,21 @@ class AnalysisRunAdmin(admin.ModelAdmin):
         "finished_at",
     ]
 
+    # Modules with a country-grouped presentation built so far (see
+    # analytics/presentation.py) -- each targets a specific data scientist
+    # frontend prototype. Modules not in this dict still fall back to the
+    # raw "result" JSON field below.
+    _COUNTRY_OVERVIEW_RENDERERS = {
+        "dataset_integrity": am01_country_overview_html,
+        "alert_analysis": am02_country_overview_html,
+    }
+
     @admin.display(description="Country overview")
     def country_overview_display(self, obj):
-        # Only AM-01 has a country-grouped presentation built so far (see
-        # analytics/presentation.py) -- the data scientist's v0.2 frontend
-        # prototype specifically targeted dataset_integrity's output shape.
-        # Other modules still fall back to the raw "result" JSON field below.
-        if obj.module_name != "dataset_integrity" or obj.status != AnalysisRun.STATUS_DONE:
+        renderer = self._COUNTRY_OVERVIEW_RENDERERS.get(obj.module_name)
+        if renderer is None or obj.status != AnalysisRun.STATUS_DONE:
             return "—"
-        return am01_country_overview_html(obj.result)
+        return renderer(obj.result)
 
     @admin.display(description="Result (raw JSON)")
     def result_display(self, obj):

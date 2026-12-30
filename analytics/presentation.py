@@ -345,3 +345,300 @@ def am01_country_overview_html(result):
         format_html_join("", "{}", ((s,) for s in sections)),
         _limitations_list(),
     )
+
+
+# --- AM-02 (alert_analysis) -------------------------------------------------
+# Unlike AM-01, the engine itself already returns country-grouped aggregates
+# (`country_summary`, `country_detection_counts`, `country_detection_summary`,
+# `diagnostic_summary`) -- no re-aggregation from sensor-level rows is needed
+# here, we just read the engine's own groupings and render them per the v0.1
+# frontend prototype's Overview/Detections/Data quality/Technical results
+# layout (ported from its render() function, including its category labels
+# and investigation-guidance text, which come from the data scientist's own
+# taxonomy, not invented copy).
+
+AM02_CATEGORY_GUIDANCE = {
+    "RH-C01": ("Identity request without authentication acceptance",
+               "Review recorded procedure and authentication context; interruptions may explain incomplete sequences."),
+    "RH-C02": ("Identity requested after authentication request",
+               "Review the message sequence and device/network procedure context."),
+    "RH-C03": ("Cell-suggested null ciphering",
+               "Compare with AM-03 RRC security results; check whether the command actually selected the algorithm."),
+    "RH-C04": ("NAS null ciphering",
+               "Compare with AM-04 NAS security results and verify algorithm selection and subscription context."),
+    "RH-C05": ("Legacy cell reselection priority",
+               "Review advertised priorities and ordinary coverage or network configuration explanations."),
+    "RH-C06": ("2G downgrade",
+               "Verify the recorded transition and legitimate fallback or coverage alternatives; compare with AM-05 when available."),
+}
+_AM02_UNKNOWN_GUIDANCE = ("Unrecognized detection", "Check firmware, taxonomy and authorized source evidence before interpretation.")
+
+AM02_DIAGNOSTIC_LABELS = {
+    "DIAG-01": "Attach reject: no suitable cells",
+    "DIAG-02": "Identity request (IMEI)",
+    "DIAG-03": "Tracking area update reject",
+}
+_AM02_UNKNOWN_DIAGNOSTIC = "Unrecognized diagnostic"
+
+AM02_METHODOLOGICAL_LIMITATIONS = [
+    "RayHunter detections are indicators from a monitoring device; they do "
+    "not establish surveillance, intentional interference or unauthorized "
+    "transmitters.",
+    "Temporal labels describe timestamp plausibility and boundary evidence, "
+    "not verified event time.",
+    "The current engine counts all selected-sensor logs for exposure; "
+    "temporal classification is separate. Deployment/session isolation "
+    "requires integration work.",
+    "Firmware, device capabilities, exposure and local deployment context "
+    "influence observed counts.",
+]
+
+
+def _am02_status_banner(exposure, detections):
+    total = exposure.get("total_log_entries")
+    if not total:
+        return ("No usable log exposure", "No logs in this selection. Absence of detections does not establish safety.", "#888")
+    if detections:
+        return ("Recorded detections warrant technical context", "Counts describe RayHunter observations, not confirmed incidents or surveillance.", "#b45309")
+    return ("No detection events recorded", "Recorded logs exist. This does not establish absence of network threats or adequate detection coverage.", "#15803d")
+
+
+def _am02_metrics_grid(exposure, detections, diagnostics_total):
+    cells = [
+        ("Log entries", _fmt(exposure.get("total_log_entries")), "All selected-sensor logs"),
+        ("Alert records", _fmt(exposure.get("alert_entries")), "One record may contain multiple events"),
+        ("Detection events", _fmt(detections), "Recorded indicator objects"),
+        ("Diagnostic events", _fmt(diagnostics_total), "Operational context, separate from detections"),
+    ]
+    return format_html_join(
+        "",
+        '<div style="display:inline-block; min-width:170px; margin:0 1.5em 1em 0; vertical-align:top;">'
+        '<div class="help">{}</div>'
+        '<div style="font-size:1.6em; font-weight:600;">{}</div>'
+        '<div class="help">{}</div></div>',
+        ((label, value, sub) for label, value, sub in cells),
+    )
+
+
+def _am02_distribution(cats):
+    keys = sorted(set(AM02_CATEGORY_GUIDANCE) | set(cats))
+    peak = max([1] + [cats.get(k, 0) for k in keys])
+    return format_html_join(
+        "",
+        '<div style="margin:0.6em 0;"><span class="help">{}</span> -- {}<br>'
+        '<strong>{}</strong>'
+        '<div style="background:#e7edf1; border-radius:10px; height:8px; overflow:hidden; max-width:320px; margin-top:0.3em;">'
+        '<div style="background:#087e70; height:100%; width:{}%;"></div></div></div>',
+        (
+            (code, AM02_CATEGORY_GUIDANCE.get(code, _AM02_UNKNOWN_GUIDANCE)[0], _fmt(cats.get(code, 0)),
+             round(100 * cats.get(code, 0) / peak, 1))
+            for code in keys
+        ),
+    )
+
+
+def _am02_exposure_table(exposure):
+    total_log_entries = exposure.get("total_log_entries")
+    sessions_with_logs = exposure.get("sessions_with_logs")
+    alert_entries = exposure.get("alert_entries")
+    sessions_with_alerts = exposure.get("sessions_with_alerts")
+    rows = [
+        ("Sessions with logs", _fmt(sessions_with_logs)),
+        ("Sessions with alerts", _fmt(sessions_with_alerts)),
+        ("Alert records / logs", _pct(100 * alert_entries / total_log_entries) if total_log_entries else "N/A"),
+        ("Sessions with alerts / sessions with logs", _pct(100 * sessions_with_alerts / sessions_with_logs) if sessions_with_logs else "N/A"),
+    ]
+    return format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, value) for label, value in rows)),
+    )
+
+
+def _am02_temporal_table(temporal):
+    if not temporal:
+        return format_html("<p class=\"help\">No detection events in this scope.</p>")
+    return format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, _fmt(count)) for label, count in sorted(temporal.items()))),
+    )
+
+
+def _am02_guidance_html():
+    guidance = [
+        "Use categories and exposure to decide which technical analyses to consult. Do not rank country risk by raw detection totals.",
+        "Retain uncertain, conflicting and out-of-period detections separately. A year-plausible timestamp does not establish accuracy.",
+        "Confirm applicable protocol context and alternative explanations before escalating for secondary verification.",
+    ]
+    return format_html("<div>{}</div>", format_html_join("", "<p>{}</p>", ((text,) for text in guidance)))
+
+
+def _am02_categories(cats):
+    keys = sorted(set(AM02_CATEGORY_GUIDANCE) | set(cats))
+    return format_html(
+        '<table class="table"><thead><tr><th>Category</th><th>Count</th><th>Guidance</th></tr></thead><tbody>{}</tbody></table>',
+        format_html_join(
+            "",
+            "<tr><td>{} -- {}</td><td>{}</td><td>{}</td></tr>",
+            (
+                (code, AM02_CATEGORY_GUIDANCE.get(code, _AM02_UNKNOWN_GUIDANCE)[0], _fmt(cats.get(code, 0)),
+                 AM02_CATEGORY_GUIDANCE.get(code, _AM02_UNKNOWN_GUIDANCE)[1])
+                for code in keys
+            ),
+        ),
+    )
+
+
+def _am02_diagnostics(diag, roaming):
+    rows = [(f"{code} -- {AM02_DIAGNOSTIC_LABELS.get(code, _AM02_UNKNOWN_DIAGNOSTIC)}", count) for code, count in sorted(diag.items())]
+    rows.append(("Potential roaming warnings", roaming))
+    return format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, _fmt(count)) for label, count in rows)),
+    )
+
+
+def _am02_quality_table(summary):
+    rows = [
+        ("Unknown event types", summary.get("unknown_type_events")),
+        ("Unclassified events", summary.get("unclassified_events")),
+        ("Invalid slots", summary.get("invalid_slots")),
+        ("Empty slots (expected)", summary.get("empty_slots")),
+        ("Alert count reconciliation", "Passed" if summary.get("alert_count_reconciled") else "Failed"),
+        ("Event count reconciliation", "Passed" if summary.get("event_count_reconciled") else "Failed"),
+    ]
+    return format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, (_fmt(v) if isinstance(v, int) else v)) for label, v in rows)),
+    )
+
+
+def _am02_technical(exposure, detections, diagnostics_total, roaming, module_version, taxonomy_version):
+    rows = [
+        ("Log entries", exposure.get("total_log_entries")),
+        ("Alert records", exposure.get("alert_entries")),
+        ("Sessions with logs", exposure.get("sessions_with_logs")),
+        ("Sessions with alerts", exposure.get("sessions_with_alerts")),
+        ("Detection events", detections),
+        ("Diagnostic events", diagnostics_total),
+        ("Potential roaming warnings", roaming),
+        ("Module version", module_version or "Unverified"),
+        ("Taxonomy version", taxonomy_version or "Unverified"),
+    ]
+    return format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, _fmt(v) if isinstance(v, int) else v) for label, v in rows)),
+    )
+
+
+def _am02_limitations_list():
+    return format_html(
+        "<ul>{}</ul>",
+        format_html_join("", "<li>{}</li>", ((text,) for text in AM02_METHODOLOGICAL_LIMITATIONS)),
+    )
+
+
+def _am02_section(country, exposure, cats, temporal, diag, roaming, quality, module_version, taxonomy_version):
+    detections = sum(cats.values())
+    title, text, color = _am02_status_banner(exposure, detections)
+    quality_block = (
+        _am02_quality_table(quality) if quality is not None
+        else format_html('<p class="help">Country-specific payload-quality and reconciliation results are not broken out by country. Review overall data quality separately; unavailable is not zero.</p>')
+    )
+    return format_html(
+        '<div style="border:1px solid #ccc; border-radius:4px; padding:1em; margin-bottom:1.5em;">'
+        "<h3 style=\"margin-top:0;\">{}</h3>"
+        '<div style="border-left:4px solid {}; background:#f6f6f6; padding:0.75em 1em; margin-bottom:1em;">'
+        "<strong>{}</strong><div>{}</div></div>"
+        "<h4>Overview</h4>{}"
+        "<div style=\"display:flex; gap:2em; flex-wrap:wrap; margin-top:1em;\">"
+        '<div><h5 style="margin-bottom:0.3em;">Detection distribution</h5>{}</div>'
+        '<div><h5 style="margin-bottom:0.3em;">Monitoring exposure</h5>{}'
+        '<h5 style="margin-bottom:0.3em;">Temporal eligibility</h5>{}</div>'
+        "</div>"
+        "<h4>What should I know before continuing?</h4>{}"
+        "<h4>Detections -- categories &amp; investigation guidance</h4>{}"
+        "<h4>Diagnostic observations</h4>{}"
+        "<h4>Data quality</h4>{}"
+        '<details><summary>Technical results</summary>{}</details>'
+        "</div>",
+        country, color, title, text,
+        _am02_metrics_grid(exposure, detections, sum(diag.values())),
+        _am02_distribution(cats),
+        _am02_exposure_table(exposure),
+        _am02_temporal_table(temporal),
+        _am02_guidance_html(),
+        _am02_categories(cats),
+        _am02_diagnostics(diag, roaming),
+        quality_block,
+        _am02_technical(exposure, detections, sum(diag.values()), roaming, module_version, taxonomy_version),
+    )
+
+
+def am02_country_overview_html(result):
+    """Build the country-grouped Overview/Detections/Data quality/Technical
+    HTML block for a finished alert_analysis AnalysisRun.result dict."""
+    if not result or "summary" not in result:
+        return format_html('<p class="help">No result yet.</p>')
+
+    summary = result["summary"]
+    module_version = result.get("module_version")
+    taxonomy_version = result.get("taxonomy_version")
+
+    # Per-country temporal/roaming/diagnostic totals aren't returned
+    # pre-aggregated by the engine -- they come as per-category/per-sensor
+    # rows (country_detection_summary, diagnostic_summary) that we sum here,
+    # without recomputing anything the engine itself didn't already count.
+    temporal_by_country = {}
+    roaming_by_country = {}
+    for row in result.get("country_detection_summary", []):
+        country = row["country"]
+        temporal_by_country.setdefault(country, {})
+        temporal_by_country[country][row["temporal_status"]] = (
+            temporal_by_country[country].get(row["temporal_status"], 0) + row["event_objects"]
+        )
+        roaming_by_country[country] = roaming_by_country.get(country, 0) + row["roaming_warnings"]
+
+    diag_by_country = {}
+    for row in result.get("diagnostic_summary", []):
+        country = row["country"]
+        diag_by_country.setdefault(country, {})
+        diag_by_country[country][row["category_id"]] = (
+            diag_by_country[country].get(row["category_id"], 0) + row["event_objects"]
+        )
+
+    sections = [
+        _am02_section(
+            "All countries",
+            summary,
+            summary.get("detection_category_counts", {}),
+            summary.get("detection_temporal_counts", {}),
+            summary.get("diagnostic_category_counts", {}),
+            summary.get("roaming_warnings", 0),
+            summary,
+            module_version,
+            taxonomy_version,
+        )
+    ]
+    for row in sorted(result.get("country_summary", []), key=lambda r: r["country"]):
+        country = row["country"]
+        sections.append(
+            _am02_section(
+                country,
+                row,
+                summary.get("country_detection_counts", {}).get(country, {}),
+                temporal_by_country.get(country, {}),
+                diag_by_country.get(country, {}),
+                roaming_by_country.get(country, 0),
+                None,
+                module_version,
+                taxonomy_version,
+            )
+        )
+
+    return format_html(
+        "<div>{}"
+        "<h4>Methodological limitations</h4>{}"
+        "</div>",
+        format_html_join("", "{}", ((s,) for s in sections)),
+        _am02_limitations_list(),
+    )
