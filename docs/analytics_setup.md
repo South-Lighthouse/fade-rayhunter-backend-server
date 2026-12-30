@@ -30,6 +30,25 @@ dashboard. Modules so far:
   Needed no new MySQL grants -- `radio_radiopacket`/`radio_radiocapture`
   were already whole-table granted for AM-01, which covers every column
   this module reads.
+- **AM-04** (`nas_security_analysis`) -- NAS-layer security: Security Mode
+  Command / null-cipher (EEA0) and Attach Reject inventories, compared
+  against RayHunter's own RH-C04 structured detection events at session
+  level. Different scope shape from AM-02/03: a single `cutoff` date (plus
+  optional, here-omitted year bounds the module defaults sensibly from the
+  cutoff's own year) rather than a four-date window, and an explicit
+  `scope` (sensor-id -> country label) mapping instead of a separate
+  sensor-id list. Pure pandas/numpy in-memory analysis (no shared-module
+  reuse, unlike AM-03) -- the only cross-app-boundary modules so far to
+  need those two as real dependencies, added to `requirements.txt`.
+  **Two deliberate deviations from the vendored file**, both in our own
+  glue code or a documented in-file change, not silent: (1) `ALERT_SQL`'s
+  SELECT list drops `log_entry` -- never read by the module's own logic,
+  and excluded for the same privacy reason as AM-02; (2) the Celery task
+  renames the module's own `metrics` key to `summary` and converts every
+  returned DataFrame to plain JSON-safe records (numpy ints/floats/bools,
+  NaN/NaT -> `None`) before storing, since `AnalysisRun.result` is a
+  JSONField and AM-04, unlike AM-01/02/03, returns real pandas DataFrames,
+  not plain dicts/lists.
 
 New modules register in `analytics/admin.py`'s `MODULE_REGISTRY` (label,
 version, Celery task) and `analytics/models.py`'s `HEADLINE_METRICS`
@@ -109,6 +128,19 @@ logic (discrepancy detection, session overlap) wasn't exercised against
 real non-trivial data here -- worth a closer look the first time it's run
 against production, where a genuine overlap/discrepancy is more likely to
 exist.
+
+**AM-04 verified** (2026-12-30, dev): the vendor's own 9-test unittest
+suite passes unmodified in this environment (copied into a scratch path
+since test files aren't vendored into `analytics/modules/`, only the
+module itself is); a real run against dev's full dataset (1,020 Security
+Mode Commands, 817 Attach Rejects) matched independent raw-SQL counts
+exactly for `nas_security_commands`, `attach_rejects`,
+`emm19_esm33` and `eea0_commands`, and all four of the module's own
+reconciliation invariants passed. Caught and fixed one real grant gap in
+the process: `captures_rayhunterlogentry.line_number` (used in the
+module's `ORDER BY`, needed even though not read by the Python logic
+itself) wasn't in `_COLUMN_GRANTS` -- added (not sensitive, just a
+within-file sequence number, unlike `log_entry`).
 
 **Known limitation, not a bug**: AM-03 runs AM-02's queries and its own
 RRC queries in separate transactions (two different `engine.connect()`

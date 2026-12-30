@@ -17,6 +17,10 @@ HEADLINE_METRICS = {
         ("Discrepant sessions", "discrepant_sessions"),
         ("Shared count agreement %", "shared_count_agreement_pct"),
     ],
+    "nas_security_analysis": [
+        ("EEA0 commands", "eea0_commands"),
+        ("Discrepant sessions", "discrepant_sessions"),
+    ],
 }
 
 

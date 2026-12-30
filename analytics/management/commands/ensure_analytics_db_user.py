@@ -17,9 +17,11 @@ _COLUMN_GRANTS = {
     # AM-02 deliberately excludes log_entry (raw message text) and
     # latitude/longitude (coordinates) -- see docs/analytics_setup.md and
     # the AM-02 module's own README ("No log_entry, coordinates,
-    # RadioPacket or writes").
+    # RadioPacket or writes"). line_number (AM-04) is just a within-file
+    # sequence number, not sensitive -- granted.
     "captures_rayhunterlogentry": (
-        "id, sensor_id, session_id, is_alert, severity, qmdl_timestamp, gps_timestamp, raw_payload"
+        "id, sensor_id, session_id, line_number, is_alert, severity, "
+        "qmdl_timestamp, gps_timestamp, raw_payload"
     ),
 }
 

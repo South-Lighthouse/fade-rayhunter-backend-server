@@ -12,3 +12,5 @@ qrcode[pil]>=7.4
 django-two-factor-auth[totp]>=1.15
 phonenumbers>=8.13
 SQLAlchemy>=2.0,<3.0
+pandas>=2.0,<3
+numpy>=1.24,<3

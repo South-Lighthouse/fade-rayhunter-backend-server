@@ -8,9 +8,15 @@ from sensors.models import Sensor
 
 from .models import AnalysisRun
 from .modules.alert_analysis import VERSION as ALERT_ANALYSIS_VERSION
+from .modules.am04 import __version__ as NAS_SECURITY_VERSION
 from .modules.dataset_integrity import VERSION as DATASET_INTEGRITY_VERSION
 from .modules.rrc_security_analysis import VERSION as RRC_SECURITY_VERSION
-from .tasks import run_alert_analysis, run_dataset_integrity, run_rrc_security_analysis
+from .tasks import (
+    run_alert_analysis,
+    run_dataset_integrity,
+    run_nas_security_analysis,
+    run_rrc_security_analysis,
+)
 
 # One place to add a new module: label for the trigger form, its version
 # (stored on the AnalysisRun for provenance), and the Celery task that runs
@@ -32,6 +38,11 @@ MODULE_REGISTRY = {
         "version": RRC_SECURITY_VERSION,
         "task": run_rrc_security_analysis,
     },
+    "nas_security_analysis": {
+        "label": "AM-04 — NAS security & rejection analysis",
+        "version": NAS_SECURITY_VERSION,
+        "task": run_nas_security_analysis,
+    },
 }
 MODULE_CHOICES = [(key, cfg["label"]) for key, cfg in MODULE_REGISTRY.items()]
 
@@ -39,6 +50,12 @@ MODULE_CHOICES = [(key, cfg["label"]) for key, cfg in MODULE_REGISTRY.items()]
 # monitoring/plausibility window -- see docs/analytics_setup.md). AM-03
 # needs the same window since it runs AM-02 internally.
 MODULES_WITH_DATE_WINDOW = {"alert_analysis", "rrc_security_analysis"}
+
+# AM-04 uses a single cutoff date (plus optional, here-omitted year bounds
+# that it defaults sensibly from the cutoff's own year) instead of AM-02/
+# 03's four-date window -- a different scope shape, not a bigger/smaller
+# version of the same one.
+MODULES_WITH_CUTOFF = {"nas_security_analysis"}
 
 
 class TriggerRunForm(forms.Form):
@@ -66,6 +83,10 @@ class TriggerRunForm(forms.Form):
         label="Plausible end",
         help_text="Latest timestamp treated as plausible (AM-02 only) -- wider than start/end.",
     )
+    cutoff = forms.DateField(
+        required=False,
+        help_text="Pre/post-cutoff classification boundary (AM-04 only).",
+    )
 
     def clean(self):
         cleaned = super().clean()
@@ -83,6 +104,9 @@ class TriggerRunForm(forms.Form):
                 raise forms.ValidationError(
                     "Require plausible_start \u2264 start < end \u2264 plausible_end."
                 )
+
+        if cleaned.get("module_name") in MODULES_WITH_CUTOFF and cleaned.get("cutoff") is None:
+            raise forms.ValidationError("Cutoff date is required for this module.")
         return cleaned
 
 
@@ -159,6 +183,13 @@ class AnalysisRunAdmin(admin.ModelAdmin):
                         "plausible_start": form.cleaned_data["plausible_start"].isoformat(),
                         "plausible_end": form.cleaned_data["plausible_end"].isoformat(),
                         "sensor_countries": {
+                            s.pk: s.country.name if s.country else "Unassigned" for s in sensors
+                        },
+                    }
+                elif module_name in MODULES_WITH_CUTOFF:
+                    params = {
+                        "cutoff": form.cleaned_data["cutoff"].isoformat(),
+                        "scope": {
                             s.pk: s.country.name if s.country else "Unassigned" for s in sensors
                         },
                     }
