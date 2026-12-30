@@ -184,7 +184,7 @@ class AnalysisRunAdmin(admin.ModelAdmin):
         "params",
         "triggered_by",
         "country_overview_display",
-        "result",
+        "result_display",
         "error_message",
         "created_at",
         "started_at",
@@ -200,6 +200,19 @@ class AnalysisRunAdmin(admin.ModelAdmin):
         if obj.module_name != "dataset_integrity" or obj.status != AnalysisRun.STATUS_DONE:
             return "—"
         return am01_country_overview_html(obj.result)
+
+    @admin.display(description="Result (raw JSON)")
+    def result_display(self, obj):
+        # Collapsed by default -- for dataset_integrity this is now purely a
+        # fallback/export view behind country_overview_display above; for
+        # every other module it's still the only view, so it stays available,
+        # just not taking up the whole page by default.
+        if not obj.result:
+            return "—"
+        return format_html(
+            "<details><summary>Show raw result</summary><pre style=\"white-space:pre-wrap;\">{}</pre></details>",
+            json.dumps(obj.result, indent=2, default=str),
+        )
 
     def has_add_permission(self, request):
         # New runs are created via the "Run new analysis" view below, not
