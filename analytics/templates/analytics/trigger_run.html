@@ -1,16 +1,111 @@
 {% extends "admin/base_site.html" %}
 
+{% block extrahead %}
+  {{ block.super }}
+  {{ form.media }}
+{% endblock %}
+
 {% block content %}
-<div style="max-width: 600px;">
+<div style="max-width: 700px;">
   <p>
     Queues the selected module as a background task. Results appear in the
     <a href="{% url 'admin:analytics_analysisrun_changelist' %}">analysis run list</a>
     once finished -- this page does not wait for it to complete.
   </p>
+
+  {% for key, text in module_descriptions.items %}
+    <p class="module-description" data-module="{{ key }}" style="display:none; background:#f6f6f6; border-left: 4px solid #79aec8; padding: 8px 12px; margin: 0 0 1.5em;">
+      {{ text }}
+    </p>
+  {% endfor %}
+
+  {% if form.non_field_errors %}
+    <ul class="errorlist">
+      {% for error in form.non_field_errors %}<li>{{ error }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+
   <form method="post">
     {% csrf_token %}
-    {{ form.as_p }}
-    <input type="submit" value="Queue run" class="default" />
+
+    <div class="form-row">
+      {{ form.module_name.errors }}
+      {{ form.module_name.label_tag }} {{ form.module_name }}
+    </div>
+
+    <fieldset class="module aligned" style="margin-top:1em;">
+      <h2>Scope -- which sensors</h2>
+      <div class="form-row">
+        {{ form.all_active_sensors.errors }}
+        {{ form.all_active_sensors }} {{ form.all_active_sensors.label_tag }}
+      </div>
+      <div class="form-row">
+        {{ form.sensors.errors }}
+        {{ form.sensors.label_tag }} {{ form.sensors }}
+        <p class="help">{{ form.sensors.help_text }}</p>
+      </div>
+    </fieldset>
+
+    <fieldset id="field-group-datewindow" class="module aligned" style="display:none; margin-top:1em;">
+      <h2>Date window -- AM-02 and AM-03 only</h2>
+      <p class="help">All four dates below are required for these modules.</p>
+      <div class="form-row">
+        {{ form.plausible_start.errors }}
+        {{ form.plausible_start.label_tag }} {{ form.plausible_start }}
+        <p class="help">{{ form.plausible_start.help_text }}</p>
+      </div>
+      <div class="form-row">
+        {{ form.start.errors }}
+        {{ form.start.label_tag }} {{ form.start }}
+        <p class="help">{{ form.start.help_text }}</p>
+      </div>
+      <div class="form-row">
+        {{ form.end.errors }}
+        {{ form.end.label_tag }} {{ form.end }}
+        <p class="help">{{ form.end.help_text }}</p>
+      </div>
+      <div class="form-row">
+        {{ form.plausible_end.errors }}
+        {{ form.plausible_end.label_tag }} {{ form.plausible_end }}
+        <p class="help">{{ form.plausible_end.help_text }}</p>
+      </div>
+    </fieldset>
+
+    <fieldset id="field-group-cutoff" class="module aligned" style="display:none; margin-top:1em;">
+      <h2>Cutoff -- AM-04 only</h2>
+      <div class="form-row">
+        {{ form.cutoff.errors }}
+        {{ form.cutoff.label_tag }} {{ form.cutoff }}
+        <p class="help">{{ form.cutoff.help_text }}</p>
+      </div>
+    </fieldset>
+
+    <p style="margin-top:1em;">
+      <input type="submit" value="Queue run" class="default" />
+    </p>
   </form>
 </div>
+
+<script>
+(function() {
+  var select = document.getElementById("id_module_name");
+  if (!select) return;
+  var withDateWindow = {{ modules_with_date_window_json|safe }};
+  var withCutoff = {{ modules_with_cutoff_json|safe }};
+
+  function sync() {
+    var value = select.value;
+    document.getElementById("field-group-datewindow").style.display =
+      withDateWindow.indexOf(value) !== -1 ? "" : "none";
+    document.getElementById("field-group-cutoff").style.display =
+      withCutoff.indexOf(value) !== -1 ? "" : "none";
+    document.querySelectorAll(".module-description").forEach(function (el) {
+      el.style.display = el.getAttribute("data-module") === value ? "" : "none";
+    });
+  }
+
+  select.addEventListener("change", sync);
+  sync();
+})();
+</script>
 {% endblock %}

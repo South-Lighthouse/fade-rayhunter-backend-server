@@ -1,5 +1,8 @@
+import json
+
 from django import forms
 from django.contrib import admin, messages
+from django.contrib.admin.widgets import AdminDateWidget
 from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.utils.html import format_html
@@ -11,6 +14,7 @@ from .modules.alert_analysis import VERSION as ALERT_ANALYSIS_VERSION
 from .modules.am04 import __version__ as NAS_SECURITY_VERSION
 from .modules.dataset_integrity import VERSION as DATASET_INTEGRITY_VERSION
 from .modules.rrc_security_analysis import VERSION as RRC_SECURITY_VERSION
+from .presentation import am01_country_overview_html
 from .tasks import (
     run_alert_analysis,
     run_dataset_integrity,
@@ -57,6 +61,42 @@ MODULES_WITH_DATE_WINDOW = {"alert_analysis", "rrc_security_analysis"}
 # version of the same one.
 MODULES_WITH_CUTOFF = {"nas_security_analysis"}
 
+# One-line, plain-language explanation shown on the trigger form once a
+# module is selected -- what it actually computes and what its scope
+# fields mean, since the fields (date window vs. cutoff vs. nothing) mean
+# different things per module and that isn't obvious from field names
+# alone.
+MODULE_DESCRIPTIONS = {
+    "dataset_integrity": (
+        "Checks how much of each sensor's captured data actually made it "
+        "through the pipeline (sessions, PCAPs, packet counts), across "
+        "its full history. No dates needed -- just pick which sensors."
+    ),
+    "alert_analysis": (
+        "Inventories and classifies the RayHunter alerts the selected "
+        "sensors raised in the monitoring window below, and flags any "
+        "whose own timestamp looks implausible. Needs an explicit "
+        "monitoring window (start/end) plus a wider plausibility window "
+        "those timestamps are checked against."
+    ),
+    "rrc_security_analysis": (
+        "Cross-checks AM-02's null-cipher (\u201cRH-C03\u201d) alerts "
+        "against this server's own RRC packet-level cipher-suite "
+        "readings, session by session, to see where the two sources "
+        "agree or disagree. Uses the same monitoring/plausibility window "
+        "as AM-02 -- it reruns AM-02 internally using these same dates."
+    ),
+    "nas_security_analysis": (
+        "Cross-checks RayHunter's \u201cRH-C04\u201d null-cipher alerts "
+        "against this server's own NAS-layer Security Mode Command / "
+        "Attach Reject packets, session by session. Needs one cutoff "
+        "date splitting \u201cpre\u201d from \u201cpost\u201d "
+        "observations -- a single boundary, not a window."
+    ),
+}
+
+_DATE_HELP = "Pick a date from the calendar icon, or type it as YYYY-MM-DD."
+
 
 class TriggerRunForm(forms.Form):
     module_name = forms.ChoiceField(choices=MODULE_CHOICES)
@@ -68,24 +108,37 @@ class TriggerRunForm(forms.Form):
         help_text="Ignored if \u201cAll active sensors\u201d is checked.",
     )
     start = forms.DateField(
-        required=False, help_text="Monitoring window start (AM-02 only). Half-open: included."
+        required=False,
+        widget=AdminDateWidget,
+        help_text=f"Monitoring window start (AM-02/AM-03). Included. {_DATE_HELP}",
     )
     end = forms.DateField(
-        required=False, help_text="Monitoring window end (AM-02 only). Half-open: excluded."
+        required=False,
+        widget=AdminDateWidget,
+        help_text=f"Monitoring window end (AM-02/AM-03). Excluded (up to, not including). {_DATE_HELP}",
     )
     plausible_start = forms.DateField(
         required=False,
+        widget=AdminDateWidget,
         label="Plausible start",
-        help_text="Earliest timestamp treated as plausible (AM-02 only) -- wider than start/end.",
+        help_text=(
+            "Earliest timestamp treated as plausible (AM-02/AM-03) -- "
+            f"wider than start/end, e.g. the sensor's whole deployment. {_DATE_HELP}"
+        ),
     )
     plausible_end = forms.DateField(
         required=False,
+        widget=AdminDateWidget,
         label="Plausible end",
-        help_text="Latest timestamp treated as plausible (AM-02 only) -- wider than start/end.",
+        help_text=(
+            "Latest timestamp treated as plausible (AM-02/AM-03) -- "
+            f"wider than start/end. {_DATE_HELP}"
+        ),
     )
     cutoff = forms.DateField(
         required=False,
-        help_text="Pre/post-cutoff classification boundary (AM-04 only).",
+        widget=AdminDateWidget,
+        help_text=f"Pre/post-cutoff classification boundary (AM-04 only). {_DATE_HELP}",
     )
 
     def clean(self):
@@ -130,12 +183,23 @@ class AnalysisRunAdmin(admin.ModelAdmin):
         "sensor_ids",
         "params",
         "triggered_by",
+        "country_overview_display",
         "result",
         "error_message",
         "created_at",
         "started_at",
         "finished_at",
     ]
+
+    @admin.display(description="Country overview")
+    def country_overview_display(self, obj):
+        # Only AM-01 has a country-grouped presentation built so far (see
+        # analytics/presentation.py) -- the data scientist's v0.2 frontend
+        # prototype specifically targeted dataset_integrity's output shape.
+        # Other modules still fall back to the raw "result" JSON field below.
+        if obj.module_name != "dataset_integrity" or obj.status != AnalysisRun.STATUS_DONE:
+            return "—"
+        return am01_country_overview_html(obj.result)
 
     def has_add_permission(self, request):
         # New runs are created via the "Run new analysis" view below, not
@@ -211,5 +275,8 @@ class AnalysisRunAdmin(admin.ModelAdmin):
             **self.admin_site.each_context(request),
             "title": "Run new analysis",
             "form": form,
+            "module_descriptions": MODULE_DESCRIPTIONS,
+            "modules_with_date_window_json": json.dumps(sorted(MODULES_WITH_DATE_WINDOW)),
+            "modules_with_cutoff_json": json.dumps(sorted(MODULES_WITH_CUTOFF)),
         }
         return render(request, "analytics/trigger_run.html", context)
