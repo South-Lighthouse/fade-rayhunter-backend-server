@@ -14,7 +14,7 @@ from .modules.alert_analysis import VERSION as ALERT_ANALYSIS_VERSION
 from .modules.am04 import __version__ as NAS_SECURITY_VERSION
 from .modules.dataset_integrity import VERSION as DATASET_INTEGRITY_VERSION
 from .modules.rrc_security_analysis import VERSION as RRC_SECURITY_VERSION
-from .presentation import am01_country_overview_html, am02_country_overview_html
+from .presentation import am01_country_overview_html, am02_country_overview_html, am03_country_overview_html
 from .tasks import (
     run_alert_analysis,
     run_dataset_integrity,
@@ -198,6 +198,7 @@ class AnalysisRunAdmin(admin.ModelAdmin):
     _COUNTRY_OVERVIEW_RENDERERS = {
         "dataset_integrity": am01_country_overview_html,
         "alert_analysis": am02_country_overview_html,
+        "rrc_security_analysis": am03_country_overview_html,
     }
 
     @admin.display(description="Country overview")

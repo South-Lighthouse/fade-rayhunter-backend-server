@@ -17,6 +17,8 @@ from django.utils.html import format_html, format_html_join
 
 from sensors.models import Sensor
 
+from .modules.am03_aggregate import sanitize as _am03_sanitize
+
 # Fields in a dataset_integrity by_sensor entry that are plain additive
 # counts. The two percentage fields (capture_coverage_pct,
 # packet_reconciliation_pct) are NOT in this list -- percentages don't sum
@@ -641,4 +643,356 @@ def am02_country_overview_html(result):
         "</div>",
         format_html_join("", "{}", ((s,) for s in sections)),
         _am02_limitations_list(),
+    )
+
+
+# ---------------------------------------------------------------------------
+# AM-03 (rrc_security_analysis) -- country-level overview.
+#
+# Unlike AM-01/AM-02, the data scientist's v0.5 package shipped a tested
+# Python adapter (analytics/modules/am03_aggregate.py, vendored unmodified)
+# that validates the engine's raw result for internal consistency and
+# reshapes it into per-country aggregates. We call that adapter here rather
+# than re-deriving country sums by hand -- it already caught the class of bug
+# (wrong-level dict lookups) that slipped into the AM-02 version of this file
+# before being caught in testing. A sanitize() failure means the underlying
+# result itself is inconsistent (should not happen for a successfully
+# completed run), so it's surfaced as a visible message rather than crashing
+# the admin page, with the raw JSON still available below for inspection.
+# ---------------------------------------------------------------------------
+
+_AM03_DATE_LABELS = {
+    "Pre-cutoff - both sources": "Within analysis dates (both time sources)",
+    "Pre-cutoff - one source": "Within analysis dates (one time source)",
+    "Post-cutoff - both sources": "After analysis dates (both time sources)",
+    "Post-cutoff - one source": "After analysis dates (one time source)",
+    "Before start - both sources": "Before analysis dates (both time sources)",
+    "Before start - one source": "Before analysis dates (one time source)",
+    "Temporal eligibility uncertain": "Recording date uncertain",
+    "Conflicting cutoff evidence": "Time sources disagree about the analysis end date",
+    "Conflicting period evidence": "Time sources disagree about the analysis dates",
+}
+
+_AM03_POP_FIELDS = ("commands", "eea0", "missing_cipher", "missing_integrity", "affected_captures", "affected_sessions")
+_AM03_COMP_FIELDS = (
+    "independent_eea0", "rayhunter_rh_c03", "union_positive_sessions", "shared_sessions",
+    "shared_equal_counts", "shared_unequal_counts", "independent_only_sessions",
+    "rayhunter_only_sessions", "discrepant_sessions",
+)
+
+AM03_METHODOLOGICAL_LIMITATIONS = [
+    "A command selecting no encryption (EEA0) does not prove that communications subsequently "
+    "proceeded unencrypted, that interception occurred, or that an IMSI catcher was present.",
+    "Session-level matching between independently extracted commands and RayHunter RH-C03 alerts "
+    "shows agreement at the recording-session level only -- it does not prove both methods detected "
+    "the exact same network message.",
+    "Profile B (the default screening reference below) is a legacy upper-bound rule: it excludes "
+    "commands with a known QMDL timestamp at or after the configured end date, but is not GPS-verified "
+    "and is not a lower-bound filter. It is not an agreed operational monitoring-period definition.",
+    "Incomplete recordings, normal network behaviour, device settings, or interpretation errors can "
+    "also explain a recorded no-encryption selection. A zero count does not guarantee network safety.",
+]
+
+
+def _am03_known(pop):
+    return pop["commands"] - pop["missing_cipher"]
+
+
+def _am03_status_banner(pop):
+    n, eea = pop["commands"], pop["eea0"]
+    if not n:
+        return ("No eligible recorded commands", "Without recorded commands, no meaningful percentage or encryption assessment is possible.", "#888")
+    if eea:
+        return ("Commands selecting no encryption were recorded", "Review the relevant security procedure. The selection alone does not establish that communications subsequently proceeded without encryption, or that interception occurred.", "#b45309")
+    return ("No commands selecting no encryption were recorded", "Recorded commands exist. This does not establish network safety or complete monitoring coverage.", "#15803d")
+
+
+def _am03_metrics_grid(pop):
+    n, eea = pop["commands"], pop["eea0"]
+    cells = [
+        ("Security commands examined", _fmt(n), "Recorded radio security commands (screening reference profile)"),
+        ("Commands selecting no encryption", _fmt(eea), "Commands that specify no encryption (EEA0)"),
+        ("Share selecting no encryption", _pct(100 * eea / n) if n else "N/A", "Of all examined commands"),
+        ("Recordings containing commands", _fmt(pop["affected_captures"]), "Includes all security commands"),
+    ]
+    return format_html_join(
+        "",
+        '<div style="display:inline-block; min-width:170px; margin:0 1.5em 1em 0; vertical-align:top;">'
+        '<div class="help">{}</div>'
+        '<div style="font-size:1.6em; font-weight:600;">{}</div>'
+        '<div class="help">{}</div></div>',
+        ((label, value, sub) for label, value, sub in cells),
+    )
+
+
+def _am03_distribution(pop):
+    n, eea, missing = pop["commands"], pop["eea0"], pop["missing_cipher"]
+    other = n - eea - missing
+    known = _am03_known(pop)
+    note = format_html(
+        "Of commands with a known encryption setting: {} ({} known commands).",
+        _pct(100 * eea / known) if known else "N/A", _fmt(known),
+    )
+    rows = [("No encryption selected", eea), ("Other recorded encryption algorithms", other), ("Encryption setting missing", missing)]
+    table = format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, _fmt(v)) for label, v in rows)),
+    )
+    return format_html('<p class="help">{}</p>{}', note, table)
+
+
+def _am03_coverage_table(pop_a, pop_b):
+    rows = [
+        ("All recorded commands (profile A)", pop_a["commands"]),
+        ("Commands included in date-limited analysis (profile B)", pop_b["commands"]),
+        ("Commands excluded because of the recorded time", pop_a["commands"] - pop_b["commands"]),
+    ]
+    return format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, _fmt(v)) for label, v in rows)),
+    )
+
+
+def _am03_guidance_html():
+    guidance = [
+        "A command selecting no encryption instructs the device to use a setting without encryption "
+        "for the relevant radio connection. The command alone cannot confirm what happened in "
+        "subsequent communications.",
+        "Use the RayHunter cross-check below to identify sessions for technical review. Ask a "
+        "technical reviewer to check the original network messages, whether the recording is "
+        "complete, and whether normal network behaviour could explain the observation. These counts "
+        "do not represent surveillance incidents.",
+    ]
+    return format_html("<div>{}</div>", format_html_join("", "<p>{}</p>", ((text,) for text in guidance)))
+
+
+def _am03_comparison_cards(comp):
+    cells = [
+        ("Recorded no-encryption selections", comp["independent_eea0"], "All recorded commands (profile A)"),
+        ("RayHunter related detections", comp["rayhunter_rh_c03"], "Related RH-C03 alerts in available recordings"),
+        ("Sessions identified by both methods", comp["shared_sessions"], "Both methods reported observations"),
+        ("Sessions to review", comp["discrepant_sessions"], "Methods reported different results"),
+    ]
+    return format_html_join(
+        "",
+        '<div style="display:inline-block; min-width:170px; margin:0 1.5em 1em 0; vertical-align:top;">'
+        '<div class="help">{}</div>'
+        '<div style="font-size:1.6em; font-weight:600;">{}</div>'
+        '<div class="help">{}</div></div>',
+        ((label, _fmt(value), sub) for label, value, sub in cells),
+    )
+
+
+def _am03_session_table(comp):
+    union, shared = comp["union_positive_sessions"], comp["shared_sessions"]
+    rows = [
+        ("Both methods", _fmt(comp["shared_sessions"])),
+        ("Network commands only", _fmt(comp["independent_only_sessions"])),
+        ("RayHunter only", _fmt(comp["rayhunter_only_sessions"])),
+        ("Both methods: same number of observations", _fmt(comp["shared_equal_counts"])),
+        ("Both methods: different numbers of observations", _fmt(comp["shared_unequal_counts"])),
+        ("Share of sessions identified by both methods", _pct(100 * shared / union) if union else "N/A"),
+        ("Share of shared sessions with matching counts", _pct(100 * comp["shared_equal_counts"] / shared) if shared else "N/A"),
+    ]
+    return format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, value) for label, value in rows)),
+    )
+
+
+def _am03_review_html(comp):
+    discrepant = comp["discrepant_sessions"]
+    if discrepant:
+        return format_html(
+            "<p><strong>{} sessions for review.</strong> Check whether both methods examined complete "
+            "recordings, whether the original messages support the alerts, and whether normal network "
+            "behaviour could explain the differences.</p>",
+            _fmt(discrepant),
+        )
+    return format_html(
+        "<p>No discrepancies recorded in this comparison. If neither method reports observations, "
+        "agreement cannot be calculated.</p>"
+    )
+
+
+def _am03_date_table(counts, *, raw=False):
+    if not counts:
+        return format_html('<p class="help">No observations to check in this selection.</p>')
+    if raw:
+        rows = sorted(counts.items())
+    else:
+        merged = {}
+        for key, n in counts.items():
+            label = _AM03_DATE_LABELS.get(key, "Other date-quality classification (see technical details)")
+            merged[label] = merged.get(label, 0) + n
+        rows = sorted(merged.items())
+    return format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, _fmt(n)) for label, n in rows)),
+    )
+
+
+def _am03_quality_table(pop_b, quality):
+    rows = [
+        ("Commands missing an encryption setting", _fmt(pop_b["missing_cipher"])),
+        ("Commands missing a message-protection setting", _fmt(pop_b["missing_integrity"])),
+        ("Network-command counts match source records (whole analysis)", "Passed" if quality.get("packet_inventory_reconciled") else "Failed"),
+        ("RayHunter alert counts match source records (whole analysis)", "Passed" if quality.get("rayhunter_inventory_reconciled") else "Failed"),
+    ]
+    return format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, v) for label, v in rows)),
+    )
+
+
+def _am03_algorithm_table(rows):
+    if not rows:
+        return format_html('<p class="help">Detailed algorithm combinations unavailable for this selection.</p>')
+    pairs = {}
+    for r in rows:
+        cipher = r["ciphering_algorithm"] if r["ciphering_algorithm"] is not None else "Unknown"
+        integrity = r["integrity_prot_algorithm"] if r["integrity_prot_algorithm"] is not None else "Unknown"
+        key = f"Cipher {cipher} / integrity {integrity}"
+        pairs[key] = pairs.get(key, 0) + r["commands"]
+    ordered = sorted(pairs.items(), key=lambda kv: -kv[1])
+    return format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, _fmt(v)) for label, v in ordered)),
+    )
+
+
+def _am03_technical(pop_a, pop_b, comp, module_version, am02_version, scope):
+    rows = [
+        ("Module version", module_version or "Unverified"),
+        ("AM-02 dependency version", am02_version or "Unverified"),
+        ("Analysis window start", scope.get("start", "Unverified")),
+        ("Analysis window end (exclusive)", scope.get("end", "Unverified")),
+        ("Plausibility window start", scope.get("plausible_start", "Unverified")),
+        ("Plausibility window end", scope.get("plausible_end", "Unverified")),
+    ]
+    for label, pop in (("A", pop_a), ("B", pop_b)):
+        rows += [(f"{key} ({label})", _fmt(pop[key])) for key in _AM03_POP_FIELDS]
+    rows += [(key, _fmt(comp[key])) for key in _AM03_COMP_FIELDS]
+    return format_html(
+        '<table class="table"><tbody>{}</tbody></table>',
+        format_html_join("", "<tr><td>{}</td><td>{}</td></tr>", ((label, v) for label, v in rows)),
+    )
+
+
+def _am03_limitations_list():
+    return format_html(
+        "<ul>{}</ul>",
+        format_html_join("", "<li>{}</li>", ((text,) for text in AM03_METHODOLOGICAL_LIMITATIONS)),
+    )
+
+
+def _am03_section(country, pop_a, pop_b, comp, alg_rows, quality, module_version, am02_version, scope):
+    title, text, color = _am03_status_banner(pop_b)
+    overview = format_html(
+        "<h4>Overview</h4>{}"
+        '<div style="display:flex; gap:2em; flex-wrap:wrap; margin-top:1em;">'
+        '<div><h5 style="margin-bottom:0.3em;">Encryption selected by the network</h5>{}</div>'
+        '<div><h5 style="margin-bottom:0.3em;">Data coverage (profile A vs. B)</h5>{}</div>'
+        "</div>"
+        "<h4>How to interpret these results</h4>{}",
+        _am03_metrics_grid(pop_b), _am03_distribution(pop_b), _am03_coverage_table(pop_a, pop_b), _am03_guidance_html(),
+    )
+    compare = format_html(
+        "<h4>Compare with RayHunter</h4>{}"
+        '<div style="display:flex; gap:2em; flex-wrap:wrap; margin-top:1em;">'
+        '<div><h5 style="margin-bottom:0.3em;">Recording sessions with observations</h5>{}</div>'
+        '<div><h5 style="margin-bottom:0.3em;">Investigation guidance</h5>{}</div></div>',
+        _am03_comparison_cards(comp), _am03_session_table(comp), _am03_review_html(comp),
+    )
+    quality_block = format_html(
+        "<h4>Data quality</h4>"
+        '<div style="display:flex; gap:2em; flex-wrap:wrap; margin-top:1em;">'
+        '<div><h5 style="margin-bottom:0.3em;">Network commands selecting no encryption</h5>{}</div>'
+        '<div><h5 style="margin-bottom:0.3em;">Related RayHunter alerts</h5>{}</div></div>'
+        "{}",
+        _am03_date_table(comp["packet_temporal_counts"]), _am03_date_table(comp["alert_temporal_counts"]),
+        _am03_quality_table(pop_b, quality),
+    )
+    technical_block = format_html(
+        "{}"
+        "<h5>Original algorithm identifiers</h5>{}"
+        "<h5>Original date classifications -- network commands</h5>{}"
+        "<h5>Original date classifications -- RayHunter alerts</h5>{}",
+        _am03_technical(pop_a, pop_b, comp, module_version, am02_version, scope),
+        _am03_algorithm_table(alg_rows),
+        _am03_date_table(comp["packet_temporal_counts"], raw=True),
+        _am03_date_table(comp["alert_temporal_counts"], raw=True),
+    )
+    return format_html(
+        '<div style="border:1px solid #ccc; border-radius:4px; padding:1em; margin-bottom:1.5em;">'
+        "<h3 style=\"margin-top:0;\">{}</h3>"
+        '<div style="border-left:4px solid {}; background:#f6f6f6; padding:0.75em 1em; margin-bottom:1em;">'
+        "<strong>{}</strong><div>{}</div></div>"
+        "{}{}{}"
+        '<details><summary>Technical results</summary>{}</details>'
+        "</div>",
+        country, color, title, text, overview, compare, quality_block, technical_block,
+    )
+
+
+def am03_country_overview_html(result):
+    if not result or "summary" not in result:
+        return format_html('<p class="help">No result yet.</p>')
+    try:
+        sanitized = _am03_sanitize(result)
+    except (KeyError, ValueError) as exc:
+        return format_html(
+            '<p class="help">Could not build a country overview for this run ({}). '
+            "This result itself may be inconsistent -- see the raw result below for the full, "
+            "unprocessed output.</p>",
+            str(exc),
+        )
+
+    scope = result.get("scope", {})
+    module_version = sanitized.get("module_version")
+    am02_version = sanitized.get("am02_version")
+    s = sanitized["summary"]
+    quality = {
+        "packet_inventory_reconciled": s.get("packet_inventory_reconciled"),
+        "rayhunter_inventory_reconciled": s.get("rayhunter_inventory_reconciled"),
+    }
+
+    pop_by_country = {}
+    for row in sanitized["country_summary"]:
+        pop_by_country.setdefault(row["country"], {})[row["population"]] = row
+    comp_by_country = {row["country"]: row for row in sanitized["country_comparison"]}
+    alg_by_country = {}
+    for row in sanitized["algorithm_distribution"]:
+        if row["population"] != "B":
+            continue
+        alg_by_country.setdefault(row["country"], []).append(row)
+
+    global_pop_a = {key: s[f"{key}_a"] for key in _AM03_POP_FIELDS}
+    global_pop_b = {key: s[f"{key}_b"] for key in _AM03_POP_FIELDS}
+    global_comp = {key: s[key] for key in _AM03_COMP_FIELDS}
+    global_comp["packet_temporal_counts"] = s.get("packet_temporal_counts", {})
+    global_comp["alert_temporal_counts"] = s.get("alert_temporal_counts", {})
+    global_alg = [r for r in sanitized["algorithm_distribution"] if r["population"] == "B"]
+
+    sections = [
+        _am03_section("All countries", global_pop_a, global_pop_b, global_comp, global_alg, quality, module_version, am02_version, scope)
+    ]
+    empty_comp = {key: 0 for key in _AM03_COMP_FIELDS}
+    empty_comp["packet_temporal_counts"] = {}
+    empty_comp["alert_temporal_counts"] = {}
+    for country in sorted(pop_by_country):
+        pops = pop_by_country[country]
+        sections.append(
+            _am03_section(
+                country, pops["A"], pops["B"], comp_by_country.get(country, empty_comp),
+                alg_by_country.get(country, []), quality, module_version, am02_version, scope,
+            )
+        )
+
+    return format_html(
+        "<div>{}"
+        "<h4>Methodological limitations</h4>{}"
+        "</div>",
+        format_html_join("", "{}", ((sec,) for sec in sections)),
+        _am03_limitations_list(),
     )

@@ -13,6 +13,14 @@
     once finished -- this page does not wait for it to complete.
   </p>
 
+  <p class="help" style="background:#fffbdd; border-left: 4px solid #e6c300; padding: 8px 12px; margin: 0 0 1.5em;">
+    Tip: the modules don't need to run in a fixed order, but if you haven't
+    checked AM-01 (dataset completeness &amp; ingestion integrity) for these
+    sensors yet, it's worth running first -- it flags missing or incomplete
+    data that could make other modules' findings misleading for the same
+    sensors.
+  </p>
+
   {% for key, text in module_descriptions.items %}
     <p class="module-description" data-module="{{ key }}" style="display:none; background:#f6f6f6; border-left: 4px solid #79aec8; padding: 8px 12px; margin: 0 0 1.5em;">
       {{ text }}
