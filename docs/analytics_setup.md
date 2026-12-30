@@ -15,6 +15,21 @@ dashboard. Modules so far:
   all four required, no defaults baked into the module itself (by its own
   design: "No fixed country, device or calendar values in production
   logic"). The trigger form asks for all four each time.
+- **AM-03** (`rrc_security_analysis`) -- RRC security algorithm (cipher
+  suite) inventory, compared against AM-02's RH-C03 ("null cipher")
+  detections at session level to surface agreements/discrepancies between
+  the two independent sources. Same scope as AM-02 (sensor list + date
+  window). Internally **runs AM-02 itself** on every call (the module's
+  own default, `am02_result=None`) rather than reusing a previously stored
+  AM-02 `AnalysisRun` -- avoids any staleness/version-mismatch risk from
+  reusing stale results, at the cost of recomputing AM-02's own work each
+  time. Reuses the exact same vendored `analytics/modules/alert_analysis.py`
+  as AM-02 (one copy, not duplicated -- see that file's own module
+  docstring), per the module's README: "In production import a single
+  shared version of AM-02, with coordinated version/taxonomy changes."
+  Needed no new MySQL grants -- `radio_radiopacket`/`radio_radiocapture`
+  were already whole-table granted for AM-01, which covers every column
+  this module reads.
 
 New modules register in `analytics/admin.py`'s `MODULE_REGISTRY` (label,
 version, Celery task) and `analytics/models.py`'s `HEADLINE_METRICS`
@@ -83,6 +98,27 @@ end both before and after the account was recreated from scratch.
 granted columns work; the vendor's own 22-test pytest suite passes
 unmodified in this environment; a real run against dev's full alert
 history (16 alert rows) matched an independent raw-SQL count exactly.
+
+**AM-03 verified** (2026-12-30, dev): the vendor's own 31-test pytest
+suite passes unmodified in this environment; a real run against dev's full
+dataset (74,725 RRC securityModeCommand packets across 659 sessions)
+matched independent raw-SQL counts exactly for both the command total and
+the EEA0 (null-cipher) count. Dev's data happened to have zero EEA0
+packets and zero RH-C03 alerts, so the actual cross-source comparison
+logic (discrepancy detection, session overlap) wasn't exercised against
+real non-trivial data here -- worth a closer look the first time it's run
+against production, where a genuine overlap/discrepancy is more likely to
+exist.
+
+**Known limitation, not a bug**: AM-03 runs AM-02's queries and its own
+RRC queries in separate transactions (two different `engine.connect()`
+calls) -- there's no atomic snapshot across both, so on a live, actively-
+ingesting deployment, a session could in principle gain new alerts between
+the two. The module's own README calls this out explicitly ("No
+cross-module atomic snapshot guarantee... for active deployments use an
+agreed consistent snapshot or immutable session cohort") and defers it as
+future work -- same spirit as AM-01's point-in-time snapshot note above,
+just across two modules instead of one.
 
 ## 2. Deploy
 

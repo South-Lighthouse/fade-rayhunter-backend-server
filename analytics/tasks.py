@@ -60,3 +60,28 @@ def run_alert_analysis(run_id):
         )
 
     _run(run_id, compute)
+
+
+@shared_task(name="analytics.tasks.run_rrc_security_analysis")
+def run_rrc_security_analysis(run_id):
+    from .db import get_analytics_engine
+    from .modules.rrc_security_analysis import assess_rrc
+
+    def compute(run):
+        params = run.params
+        sensor_countries = {int(k): v for k, v in params["sensor_countries"].items()}
+        # am02_result intentionally omitted -- assess_rrc runs AM-02 fresh
+        # itself by default, avoiding any staleness/version-mismatch risk
+        # from reusing an older stored AM-02 AnalysisRun (the module's own
+        # README: "caller must verify freshness" if you pass one in).
+        return assess_rrc(
+            get_analytics_engine(),
+            sensor_ids=run.sensor_ids,
+            sensor_countries=sensor_countries,
+            start=params["start"],
+            end=params["end"],
+            plausible_start=params["plausible_start"],
+            plausible_end=params["plausible_end"],
+        )
+
+    _run(run_id, compute)

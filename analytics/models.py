@@ -13,6 +13,10 @@ HEADLINE_METRICS = {
         ("Alert entries", "alert_entries"),
         ("Detection events", "detection_events"),
     ],
+    "rrc_security_analysis": [
+        ("Discrepant sessions", "discrepant_sessions"),
+        ("Shared count agreement %", "shared_count_agreement_pct"),
+    ],
 }
 
 

@@ -9,7 +9,8 @@ from sensors.models import Sensor
 from .models import AnalysisRun
 from .modules.alert_analysis import VERSION as ALERT_ANALYSIS_VERSION
 from .modules.dataset_integrity import VERSION as DATASET_INTEGRITY_VERSION
-from .tasks import run_alert_analysis, run_dataset_integrity
+from .modules.rrc_security_analysis import VERSION as RRC_SECURITY_VERSION
+from .tasks import run_alert_analysis, run_dataset_integrity, run_rrc_security_analysis
 
 # One place to add a new module: label for the trigger form, its version
 # (stored on the AnalysisRun for provenance), and the Celery task that runs
@@ -26,12 +27,18 @@ MODULE_REGISTRY = {
         "version": ALERT_ANALYSIS_VERSION,
         "task": run_alert_analysis,
     },
+    "rrc_security_analysis": {
+        "label": "AM-03 — RRC security algorithm analysis vs. RayHunter",
+        "version": RRC_SECURITY_VERSION,
+        "task": run_rrc_security_analysis,
+    },
 }
 MODULE_CHOICES = [(key, cfg["label"]) for key, cfg in MODULE_REGISTRY.items()]
 
 # Modules needing the extra date-window fields below (AM-02's explicit
-# monitoring/plausibility window -- see docs/analytics_setup.md).
-MODULES_WITH_DATE_WINDOW = {"alert_analysis"}
+# monitoring/plausibility window -- see docs/analytics_setup.md). AM-03
+# needs the same window since it runs AM-02 internally.
+MODULES_WITH_DATE_WINDOW = {"alert_analysis", "rrc_security_analysis"}
 
 
 class TriggerRunForm(forms.Form):
