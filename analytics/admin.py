@@ -2,7 +2,6 @@ import json
 
 from django import forms
 from django.contrib import admin, messages
-from django.contrib.admin.widgets import AdminDateWidget
 from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.utils.html import format_html
@@ -95,7 +94,11 @@ MODULE_DESCRIPTIONS = {
     ),
 }
 
-_DATE_HELP = "Pick a date from the calendar icon, or type it as YYYY-MM-DD."
+_DATE_HELP = "Use the date picker, or type it as YYYY-MM-DD (e.g. 2026-12-30)."
+def _date_widget():
+    # A fresh instance per field -- Django forms mutate widget state
+    # per-bound-field, so one shared instance would leak between fields.
+    return forms.DateInput(attrs={"type": "date", "placeholder": "YYYY-MM-DD"})
 
 
 class TriggerRunForm(forms.Form):
@@ -109,17 +112,17 @@ class TriggerRunForm(forms.Form):
     )
     start = forms.DateField(
         required=False,
-        widget=AdminDateWidget,
+        widget=_date_widget(),
         help_text=f"Monitoring window start (AM-02/AM-03). Included. {_DATE_HELP}",
     )
     end = forms.DateField(
         required=False,
-        widget=AdminDateWidget,
+        widget=_date_widget(),
         help_text=f"Monitoring window end (AM-02/AM-03). Excluded (up to, not including). {_DATE_HELP}",
     )
     plausible_start = forms.DateField(
         required=False,
-        widget=AdminDateWidget,
+        widget=_date_widget(),
         label="Plausible start",
         help_text=(
             "Earliest timestamp treated as plausible (AM-02/AM-03) -- "
@@ -128,7 +131,7 @@ class TriggerRunForm(forms.Form):
     )
     plausible_end = forms.DateField(
         required=False,
-        widget=AdminDateWidget,
+        widget=_date_widget(),
         label="Plausible end",
         help_text=(
             "Latest timestamp treated as plausible (AM-02/AM-03) -- "
@@ -137,7 +140,7 @@ class TriggerRunForm(forms.Form):
     )
     cutoff = forms.DateField(
         required=False,
-        widget=AdminDateWidget,
+        widget=_date_widget(),
         help_text=f"Pre/post-cutoff classification boundary (AM-04 only). {_DATE_HELP}",
     )
 
